@@ -27,7 +27,7 @@ Equivalent to VS Code's [Git Tree Compare](https://github.com/letmaik/vscode-git
 
 ```lua
 {
-  "your-username/nvim-git-tree",
+  "frodare/nvim-git-tree",
   dependencies = {
     "nvim-neo-tree/neo-tree.nvim",
   },
