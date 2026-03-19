@@ -2,6 +2,7 @@ local manager = require("neo-tree.sources.manager")
 local renderer = require("neo-tree.ui.renderer")
 local git = require("neo-tree.sources.git_compare.lib.git")
 local log = require("neo-tree.log")
+local cc = require("neo-tree.sources.common.commands")
 
 local M = {}
 
@@ -37,7 +38,18 @@ end
 
 M.open = function(state)
   local node = state.tree:get_node()
-  if not node or node.type ~= "file" then
+  if not node then return end
+
+  -- Directories: expand if collapsed, collapse if expanded
+  if node.type == "directory" then
+    if node:has_children() then
+      if node:is_expanded() then
+        node:collapse()
+      else
+        node:expand()
+      end
+      renderer.redraw(state)
+    end
     return
   end
   local path = node:get_id()
@@ -47,7 +59,7 @@ M.open = function(state)
   if extra.git_status == "D" then
     local worktree_root = state.path
     local relative_path = path:sub(#worktree_root + 2)
-    local ref = state.merge_base_sha or state.base_ref or "master"
+    local ref = state.resolved_ref or state.base_ref or "master"
     git.get_base_file_content(worktree_root, ref, relative_path, function(lines)
       if not lines then
         log.warn("git_compare: could not get base content for deleted file")
@@ -77,11 +89,14 @@ local function cleanup_diff(state)
       vim.api.nvim_win_call(win, function() vim.cmd("diffoff") end)
     end
   end
-  -- Wipe the old scratch buffer
-  if state._diff_base_buf and vim.api.nvim_buf_is_valid(state._diff_base_buf) then
-    vim.api.nvim_buf_delete(state._diff_base_buf, { force = true })
+  -- Wipe scratch buffers (base always; work only when it was a scratch buf in staged mode)
+  for _, buf in ipairs({ state._diff_base_buf, state._diff_work_buf }) do
+    if buf and vim.api.nvim_buf_is_valid(buf) then
+      vim.api.nvim_buf_delete(buf, { force = true })
+    end
   end
   state._diff_base_buf = nil
+  state._diff_work_buf = nil
 end
 
 ---Get or create the two diff windows (base on left, working on right).
@@ -116,7 +131,7 @@ M.open_diff = function(state)
   local extra = node.extra or {}
   local worktree_root = state.path
   local relative_path = path:sub(#worktree_root + 2)
-  local ref = state.merge_base_sha or state.base_ref or "master"
+  local ref = state.resolved_ref or state.base_ref or "master"
 
   -- Added/Untracked: no base version, just open the file
   if extra.git_status == "A" or extra.git_status == "?" then
@@ -164,6 +179,46 @@ M.open_diff = function(state)
   local diff_relative_path = relative_path
   if extra.git_status == "R" and extra.old_path then
     diff_relative_path = extra.old_path
+  end
+
+  -- Staged mode: left=HEAD content, right=index content (both read-only scratch buffers)
+  if state.compare_mode == "staged" then
+    git.get_base_file_content(worktree_root, "HEAD", diff_relative_path, function(head_lines)
+      if not head_lines then
+        cleanup_diff(state)
+        vim.cmd("wincmd l")
+        vim.cmd("edit " .. vim.fn.fnameescape(path))
+        return
+      end
+      git.get_index_file_content(worktree_root, relative_path, function(index_lines)
+        if not index_lines then
+          cleanup_diff(state)
+          vim.cmd("wincmd l")
+          vim.cmd("edit " .. vim.fn.fnameescape(path))
+          return
+        end
+
+        cleanup_diff(state)
+        local base_win, work_win = get_or_create_diff_wins(state)
+
+        -- Index content in right window
+        local work_buf = create_scratch_buf(index_lines, "index:" .. relative_path, relative_path)
+        state._diff_work_buf = work_buf
+        vim.api.nvim_set_current_win(work_win)
+        vim.api.nvim_set_current_buf(work_buf)
+        vim.cmd("diffthis")
+
+        -- HEAD content in left window
+        local base_buf = create_scratch_buf(head_lines, "HEAD:" .. diff_relative_path, diff_relative_path)
+        state._diff_base_buf = base_buf
+        vim.api.nvim_win_set_buf(base_win, base_buf)
+        vim.api.nvim_set_current_win(base_win)
+        vim.cmd("diffthis")
+
+        vim.api.nvim_set_current_win(work_win)
+      end)
+    end)
+    return
   end
 
   git.get_base_file_content(worktree_root, ref, diff_relative_path, function(lines)
@@ -287,22 +342,92 @@ M.change_base_ref = function(state)
   end
 
   git.get_branches(worktree_root, function(branches)
-    if #branches == 0 then
-      vim.notify("git_compare: no branches found", vim.log.levels.WARN)
-      return
+    local current_label
+    if state.compare_mode == "working_tree" then
+      current_label = "[WORKING TREE]"
+    elseif state.compare_mode == "staged" then
+      current_label = "[STAGED ONLY]"
+    else
+      current_label = state.base_ref or "master"
     end
 
-    vim.ui.select(branches, {
-      prompt = "Git Compare base ref (current: " .. (state.base_ref or "master") .. "): ",
+    -- Prepend special mode entries so they're always visible at the top
+    local items = { "[WORKING TREE]", "[STAGED ONLY]" }
+    for _, b in ipairs(branches) do
+      table.insert(items, b)
+    end
+
+    vim.ui.select(items, {
+      prompt = "Git Compare mode (current: " .. current_label .. "): ",
     }, function(choice)
       if not choice then
         return
       end
-      state.base_ref = choice
-      state.merge_base_sha = nil -- force re-resolve
+      if choice == "[WORKING TREE]" then
+        state.compare_mode = "working_tree"
+        state.resolved_ref = nil
+      elseif choice == "[STAGED ONLY]" then
+        state.compare_mode = "staged"
+        state.resolved_ref = nil
+      else
+        state.compare_mode = "branch"
+        state.base_ref = choice
+        state.resolved_ref = nil
+      end
       manager.navigate(state, state.path)
     end)
   end)
 end
+
+M.open_node = function(state)
+  local node = state.tree:get_node()
+  if not node then return end
+
+  if node.type == "directory" then
+    if node:has_children() and not node:is_expanded() then
+      node:expand()
+      renderer.redraw(state)
+    end
+  else
+    M.open(state)
+  end
+end
+
+M.close_node = function(state)
+  local node = state.tree:get_node()
+  if not node then return end
+
+  if node:has_children() and node:is_expanded() then
+    node:collapse()
+    renderer.redraw(state)
+    renderer.focus_node(state, node:get_id())
+  elseif node:get_parent_id() then
+    local parent = state.tree:get_node(node:get_parent_id())
+    if parent and parent:has_children() and parent.type == "directory" then
+      parent:collapse()
+      renderer.redraw(state)
+      renderer.focus_node(state, parent:get_id())
+    end
+  end
+end
+
+M.toggle_list_mode = function(state)
+  state.list_mode = not state.list_mode
+  manager.navigate(state, state.path)
+end
+
+M.set_working_tree_mode = function(state)
+  state.compare_mode = "working_tree"
+  state.resolved_ref = nil
+  manager.navigate(state, state.path)
+end
+
+M.set_staged_mode = function(state)
+  state.compare_mode = "staged"
+  state.resolved_ref = nil
+  manager.navigate(state, state.path)
+end
+
+cc._add_common_commands(M)
 
 return M

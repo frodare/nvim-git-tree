@@ -15,7 +15,9 @@ local M = {
 
 M.default_config = {
   base_ref = "master",
+  compare_mode = "branch", -- "branch", "working_tree", or "staged"
   diff_mode = "merge_base", -- "merge_base" or "direct"
+  list_mode = false, -- false = tree view, true = flat list
   auto_refresh = true,
   find_renames = true,
   include_untracked = true,
@@ -42,8 +44,20 @@ M.default_config = {
       ["o"] = "open",
       ["R"] = "refresh",
       ["b"] = "change_base_ref",
+      ["w"] = "set_working_tree_mode",
+      ["h"] = "close_node",
+      ["l"] = "open_node",
+      ["L"] = "toggle_list_mode",
       ["]g"] = "next_file",
       ["[g"] = "prev_file",
+      ["ga"] = "git_add_file",
+      ["gA"] = "git_add_all",
+      ["gu"] = "git_unstage_file",
+      ["gU"] = "git_undo_last_commit",
+      ["gr"] = "git_revert_file",
+      ["gc"] = "git_commit",
+      ["gp"] = "git_push",
+      ["gg"] = "git_commit_and_push",
     },
   },
 }
@@ -120,6 +134,10 @@ M.navigate = function(state, path, path_to_reveal, callback)
   -- Resolve config values into state
   local config = require("neo-tree").config.git_compare or {}
   state.base_ref = state.base_ref or config.base_ref or M.default_config.base_ref
+  state.compare_mode = state.compare_mode or config.compare_mode or M.default_config.compare_mode
+  if state.list_mode == nil then
+    state.list_mode = config.list_mode ~= nil and config.list_mode or M.default_config.list_mode
+  end
   local diff_mode = config.diff_mode or M.default_config.diff_mode
   local find_renames = config.find_renames ~= false
   local include_untracked = config.include_untracked ~= false
@@ -151,6 +169,8 @@ M.navigate = function(state, path, path_to_reveal, callback)
     end
   end
 
+  local staged = state.compare_mode == "staged"
+
   ---Callback after getting the ref to diff against.
   local function on_ref_resolved(ref)
     if not ref then
@@ -160,15 +180,16 @@ M.navigate = function(state, path, path_to_reveal, callback)
       return
     end
 
-    state.merge_base_sha = ref
+    state.resolved_ref = ref
 
     -- Launch diff and untracked queries in parallel
-    git.get_diff_files(worktree_root, ref, find_renames, function(entries)
+    git.get_diff_files(worktree_root, ref, find_renames, staged, function(entries)
       diff_entries = entries
       try_render()
     end)
 
-    if include_untracked then
+    -- Staged mode: untracked files are not staged, skip them
+    if include_untracked and not staged then
       git.get_untracked_files(worktree_root, function(entries)
         untracked_entries = entries
         try_render()
@@ -180,7 +201,10 @@ M.navigate = function(state, path, path_to_reveal, callback)
   end
 
   -- Resolve the ref to diff against
-  if diff_mode == "merge_base" then
+  if state.compare_mode == "working_tree" or staged then
+    -- Bypass merge-base: diff directly against HEAD
+    on_ref_resolved("HEAD")
+  elseif diff_mode == "merge_base" then
     git.get_merge_base(worktree_root, state.base_ref, on_ref_resolved)
   else
     on_ref_resolved(state.base_ref)

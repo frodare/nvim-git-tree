@@ -14,8 +14,9 @@ vim.api.nvim_create_user_command("GitCompare", function(opts)
       local renderer = require("neo-tree.ui.renderer")
       local state = manager.get_state("git_compare")
       if state then
+        state.compare_mode = "branch"
         state.base_ref = base_ref
-        state.merge_base_sha = nil
+        state.resolved_ref = nil
         manager.navigate(state, state.path)
       end
     end)
@@ -45,8 +46,9 @@ vim.api.nvim_create_user_command("GitCompareBase", function(opts)
   local renderer = require("neo-tree.ui.renderer")
   local state = manager.get_state("git_compare")
   if state then
+    state.compare_mode = "branch"
     state.base_ref = base_ref
-    state.merge_base_sha = nil
+    state.resolved_ref = nil
     if renderer.window_exists(state) then
       manager.navigate(state, state.path)
     end

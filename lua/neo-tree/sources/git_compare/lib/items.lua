@@ -53,7 +53,13 @@ M.build_and_render = function(state, worktree_root, diff_entries, untracked_entr
 
   -- Create root directory
   local root = file_items.create_item(context, worktree_root, "directory")
-  root.name = "Changes vs " .. (state.base_ref or "master")
+  if state.compare_mode == "working_tree" then
+    root.name = "Working tree (uncommitted)"
+  elseif state.compare_mode == "staged" then
+    root.name = "Staged changes"
+  else
+    root.name = "Changes vs " .. (state.base_ref or "master")
+  end
   root.loaded = true
   context.folders[root.path] = root
 
@@ -64,6 +70,31 @@ M.build_and_render = function(state, worktree_root, diff_entries, untracked_entr
   end
   for _, entry in ipairs(untracked_entries) do
     table.insert(all_entries, entry)
+  end
+
+  if state.list_mode then
+    -- Flat mode: all files shown directly under root with relative path as name
+    local flat_children = {}
+    for _, entry in ipairs(all_entries) do
+      local abs_path = worktree_root .. "/" .. entry.path
+      table.insert(flat_children, {
+        id = abs_path,
+        name = abs_path:match("([^/]+)$") or entry.path,
+        type = "file",
+        path = abs_path,
+        ext = abs_path:match("%.([^%.]+)$") or "",
+        extra = {
+          git_status = entry.status,
+          old_path = entry.old_path,
+        },
+      })
+    end
+    table.sort(flat_children, function(a, b) return a.name < b.name end)
+    root.children = flat_children
+    root.extra = { change_count = #flat_children }
+    state.default_expanded_nodes = { root.path }
+    renderer.show_nodes({ root }, state)
+    return
   end
 
   for _, entry in ipairs(all_entries) do

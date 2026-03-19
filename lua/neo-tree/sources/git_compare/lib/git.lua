@@ -57,16 +57,21 @@ M.get_merge_base = function(path, base_ref, callback)
   }):start()
 end
 
----Get list of changed files between the working tree and a ref.
+---Get list of changed files between a ref and the working tree or index.
 ---@param path string Worktree root path
 ---@param ref string Ref SHA to diff against
 ---@param find_renames boolean Enable rename detection
+---@param staged boolean If true, diff index against ref (--cached) instead of working tree
 ---@param callback fun(entries: table[])
-M.get_diff_files = function(path, ref, find_renames, callback)
-  local args = { "-C", path, "diff", "--name-status", "--no-ext-diff", "--ignore-submodules", ref }
-  if find_renames then
-    table.insert(args, 5, "-M")
+M.get_diff_files = function(path, ref, find_renames, staged, callback)
+  local args = { "-C", path, "diff", "--name-status", "--no-ext-diff", "--ignore-submodules" }
+  if staged then
+    table.insert(args, "--cached")
   end
+  if find_renames then
+    table.insert(args, "-M")
+  end
+  table.insert(args, ref)
   ---@diagnostic disable-next-line: missing-fields
   Job:new({
     command = "git",
@@ -109,6 +114,27 @@ M.get_untracked_files = function(path, callback)
         end
       end
       vim.schedule(function() callback(entries) end)
+    end,
+  }):start()
+end
+
+---Get the staged (index) content of a file.
+---@param path string Worktree root path
+---@param relative_path string File path relative to worktree root
+---@param callback fun(lines: string[]|nil)
+M.get_index_file_content = function(path, relative_path, callback)
+  ---@diagnostic disable-next-line: missing-fields
+  Job:new({
+    command = "git",
+    args = { "-C", path, "show", ":" .. relative_path },
+    enabled_recording = true,
+    on_exit = function(self, code, _)
+      if code ~= 0 then
+        log.trace("git_compare: git show failed for :" .. relative_path)
+        vim.schedule(function() callback(nil) end)
+        return
+      end
+      vim.schedule(function() callback(self:result()) end)
     end,
   }):start()
 end
